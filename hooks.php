@@ -192,15 +192,12 @@ add_hook('AdminAreaFooterOutput', 1, static function (array $vars): string {
     }
     $csrf = htmlspecialchars((string) $_SESSION['ovhvps_csrf'], ENT_QUOTES);
 
-    $hasOptions = \WHMCS\Database\Capsule::table('tblproductconfiggroups')
-        ->where('name', 'OVH VPS #' . $pid)->exists() ? '1' : '0';
-
     $base = rtrim((string) ($GLOBALS['CONFIG']['SystemURL'] ?? ''), '/');
     $ajax = htmlspecialchars($base . '/modules/servers/ovhvps/ajax.php', ENT_QUOTES);
     $js = htmlspecialchars($base . '/modules/servers/ovhvps/assets/js/ovhvps.product.js', ENT_QUOTES);
 
     return '<div id="ovhvps_product" data-pid="' . $pid . '" data-csrf="' . $csrf
-        . '" data-ajax="' . $ajax . '" data-has-options="' . $hasOptions
+        . '" data-ajax="' . $ajax
         . '" style="margin:15px 0;padding:12px;border:1px solid #ddd;border-radius:6px;max-width:680px">'
         . '<h4 style="margin-top:0">OVH VPS - configurable options</h4>'
         . '<p style="color:#666;margin:4px 0 8px">Generate the Configurable Options (Operating System, Datacenter and extras) for this product from the OVH catalog. Set the Server Group and the VPS Plan Code, then save the product before clicking.</p>'

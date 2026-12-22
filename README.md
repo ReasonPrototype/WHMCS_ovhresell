@@ -267,7 +267,10 @@ Then put this server in a **Server Group** and link your products to that group.
 6. Clicking **Generate OVH options** again **syncs** the options with the catalog:
    existing options **keep their prices**, new catalog entries are added at price 0, and
    options no longer offered (e.g. an image OVH retired, or the excluded cPanel/Plesk
-   families) are removed.
+   families) are removed. When options already exist, the module first **lists every
+   change** (including which removed options have a price or are used by services) and
+   writes nothing until you confirm. An option OVH renames keeps its price; one you
+   renamed by hand in WHMCS cannot be matched, so it is listed as removed + added.
 
 > The same set of actions also exists on the admin **service** panel
 > (*OVH VPS Management*): Sync Catalog, Generate Config Options, Check Stock, Retry

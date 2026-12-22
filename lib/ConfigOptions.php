@@ -383,21 +383,12 @@ class ConfigOptions
     }
 
     /**
-     * Build WHMCS configurable options for a product from the cached catalog and
-     * record the OVH mapping. Idempotent per product: re-runs SYNC the existing
-     * group in place, so sub-options that already exist KEEP their configured
-     * prices, new ones are added at price 0, and ones no longer offered (e.g.
-     * excluded families) are removed together with their pricing rows.
+     * The dropdowns the cached catalog calls for: option name => sub-options.
      *
-     * NOTE: writes WHMCS core tables (tblproductconfig*). Verify against a live
-     * WHMCS install.
-     *
-     * @return array{group_id:int, os:int, datacenters:int, options:int}
+     * @return array<string, list<array<string,mixed>>>
      */
-    public static function generate(int $pid, string $endpoint, string $subsidiary, string $planCode): array
+    private static function desiredDropdowns(string $endpoint, string $subsidiary, string $planCode): array
     {
-        Helper::init();
-
         $os = Catalog::getOs($endpoint, $subsidiary, $planCode);
         // Never offer an image whose family we refuse to sell (cPanel/Plesk).
         $os = array_values(array_filter($os, [self::class, 'isSellableImage']));
@@ -425,6 +416,183 @@ class ConfigOptions
         ));
         $licenses = self::pickOsLicenses($osFamily);
 
+        // The visible datacenter label is a friendly "City, Country" name
+        // (Datacenters::label), while ovh_value stays the raw OVH code. All consumers
+        // (map(), cartSelection(), cartStockData(), applyDatacenterStock()) resolve via
+        // the option_map's ovh_value, so ordering and the stock UX are unaffected.
+        $dropdowns = [
+            self::GROUP_OS => array_map(
+                static fn (string $v): array => [
+                    'label' => $v,
+                    'kind' => 'config',
+                    'ovh_label' => 'vps_os',
+                    'ovh_value' => $v,
+                    'ovh_option_plan_code' => self::impliedLicense($v, $licenses),
+                ],
+                $os
+            ),
+            self::GROUP_DATACENTER => array_map(
+                static fn (string $v): array => ['label' => Datacenters::label($v), 'kind' => 'config', 'ovh_label' => 'vps_datacenter', 'ovh_value' => $v],
+                $datacenters
+            ),
+        ];
+        // One dropdown per family. Mandatory families (storage, ...) omit "None"
+        // and lead with the OVH default; optional ones keep "None" first.
+        foreach (self::sellableFamilies($options) as $family => $addons) {
+            $subs = self::familySubOptions($addons);
+            if ($subs) {
+                $dropdowns[ucfirst($family)] = $subs;
+            }
+        }
+        return $dropdowns;
+    }
+
+    /**
+     * Pure: match the sub-options WHMCS has against the ones the catalog calls
+     * for. Same name = kept. A different name with the same OVH identity
+     * (planCode, or datacenter/OS value) = renamed in place, so the price and
+     * the services using it survive. Anything else is an add or a remove.
+     *
+     * @param array<string,int> $existing canonical name => sub-option id
+     * @param array<string,string> $identities previous option_map: name => OVH identity
+     * @param list<array<string,mixed>> $desired
+     * @return array{keep:array<string,int>, rename:array<string,array{id:int,from:string}>, add:list<string>, remove:array<string,int>}
+     */
+    public static function planDropdown(array $existing, array $identities, array $desired): array
+    {
+        $plan = ['keep' => [], 'rename' => [], 'add' => [], 'remove' => []];
+        $free = $existing;
+        foreach ($desired as $sub) {
+            $label = (string) $sub['label'];
+            if (isset($existing[$label])) {
+                $plan['keep'][$label] = $existing[$label];
+                unset($free[$label]);
+            }
+        }
+        foreach ($desired as $sub) {
+            $label = (string) $sub['label'];
+            if (isset($existing[$label])) {
+                continue;
+            }
+            $identity = self::ovhIdentity($sub);
+            $from = null;
+            foreach (array_keys($free) as $name) {
+                if ($identity !== '' && ($identities[(string) $name] ?? '') === $identity) {
+                    $from = (string) $name;
+                    break;
+                }
+            }
+            if ($from === null) {
+                $plan['add'][] = $label;
+                continue;
+            }
+            $plan['rename'][$label] = ['id' => $free[$from], 'from' => $from];
+            unset($free[$from]);
+        }
+        $plan['remove'] = $free;
+        return $plan;
+    }
+
+    /**
+     * What identifies a sub-option at OVH: the datacenter/OS value for config
+     * rows, the addon planCode otherwise ('' for "None").
+     *
+     * @param array<string,mixed> $row a desired sub-option or an option_map row
+     */
+    private static function ovhIdentity(array $row): string
+    {
+        $kind = (string) ($row['kind'] ?? $row['ovh_kind'] ?? '');
+        return (string) ($kind === 'config' ? ($row['ovh_value'] ?? '') : ($row['ovh_option_plan_code'] ?? ''));
+    }
+
+    /**
+     * Everything generate() is about to change, without writing anything.
+     * `lines` is the admin-facing summary; `confirm` identifies this exact plan,
+     * so what gets applied is always what was shown. An empty `lines` means
+     * there is nothing to confirm (first generation, or no difference).
+     *
+     * @return array{lines: list<string>, confirm: string}
+     */
+    public static function preview(int $pid, string $endpoint, string $subsidiary, string $planCode): array
+    {
+        Helper::init();
+        $dropdowns = self::desiredDropdowns($endpoint, $subsidiary, $planCode);
+        $gid = (int) (Capsule::table('tblproductconfiggroups')->where('name', 'OVH VPS #' . $pid)->value('id') ?? 0);
+        if ($gid === 0) {
+            return ['lines' => [], 'confirm' => ''];
+        }
+
+        $lines = [];
+        foreach ($dropdowns as $name => $subs) {
+            $plan = self::planDropdown(self::existingSubs($gid, $name), self::identities($pid, $name), $subs);
+            foreach ($plan['remove'] as $label => $id) {
+                $lines[] = 'REMOVE ' . $name . ': ' . $label . self::impact($id);
+            }
+            foreach ($plan['rename'] as $label => $from) {
+                $lines[] = 'RENAME ' . $name . ': ' . $from['from'] . ' -> ' . $label . ' (price kept)';
+            }
+            foreach ($plan['add'] as $label) {
+                $lines[] = 'ADD ' . $name . ': ' . $label . ' (price 0)';
+            }
+        }
+        foreach (self::staleOptions($gid, array_keys($dropdowns)) as $option) {
+            foreach (self::existingSubs($gid, (string) $option->optionname) as $label => $id) {
+                $lines[] = 'REMOVE ' . $option->optionname . ': ' . $label . self::impact($id);
+            }
+        }
+        return ['lines' => $lines, 'confirm' => $lines === [] ? '' : md5((string) json_encode($lines))];
+    }
+
+    /** " (has your price, used by 2 service(s))" for a sub-option about to go. */
+    private static function impact(int $subId): string
+    {
+        $notes = [];
+        $cycles = ['monthly', 'quarterly', 'semiannually', 'annually', 'biennially', 'triennially'];
+        foreach (Capsule::table('tblpricing')->where('type', 'configoptions')->where('relid', $subId)->get() as $row) {
+            foreach ($cycles as $cycle) {
+                if ((float) ($row->{$cycle} ?? 0) > 0) {
+                    $notes['price'] = 'has your price';
+                }
+            }
+        }
+        $used = Capsule::table('tblhostingconfigoptions')->where('optionid', $subId)->count();
+        if ($used > 0) {
+            $notes['used'] = 'used by ' . $used . ' service(s)';
+        }
+        return $notes === [] ? '' : ' (' . implode(', ', $notes) . ')';
+    }
+
+    /**
+     * Build WHMCS configurable options for a product from the cached catalog and
+     * record the OVH mapping. Idempotent per product: re-runs SYNC the existing
+     * group in place, so sub-options that already exist KEEP their configured
+     * prices, new ones are added at price 0, and ones no longer offered (e.g.
+     * excluded families) are removed together with their pricing rows. Callers
+     * must show {@see preview()} first; this applies it, all or nothing.
+     *
+     * NOTE: writes WHMCS core tables (tblproductconfig*). Verify against a live
+     * WHMCS install.
+     *
+     * @return array{group_id:int, os:int, datacenters:int, options:int}
+     */
+    public static function generate(int $pid, string $endpoint, string $subsidiary, string $planCode): array
+    {
+        Helper::init();
+        $dropdowns = self::desiredDropdowns($endpoint, $subsidiary, $planCode);
+
+        $result = Capsule::connection()->transaction(
+            static fn (): array => self::apply($pid, $dropdowns)
+        );
+        Helper::log('configoptions:generate', ['pid' => $pid, 'plan' => $planCode], $result, true);
+        return $result;
+    }
+
+    /**
+     * @param array<string, list<array<string,mixed>>> $dropdowns
+     * @return array{group_id:int, os:int, datacenters:int, options:int}
+     */
+    private static function apply(int $pid, array $dropdowns): array
+    {
         $groupName = 'OVH VPS #' . $pid;
 
         // Upsert: sync an existing group in place so configured prices survive
@@ -442,73 +610,84 @@ class ConfigOptions
             ]);
             Capsule::table('tblproductconfiglinks')->insert(['gid' => $gid, 'pid' => $pid]);
         }
-        // The OVH mapping carries no pricing: rebuild it deterministically.
+
+        // The OVH mapping carries no pricing: rebuild it deterministically, after
+        // reading the old identities that let renamed options keep their price.
+        $identities = [];
+        foreach (array_keys($dropdowns) as $name) {
+            $identities[$name] = self::identities($pid, $name);
+        }
         Capsule::table(Database::OPTION_MAP)->where('pid', $pid)->delete();
 
-        $osCount = self::syncDropdown($pid, $gid, self::GROUP_OS, array_map(
-            static fn (string $v): array => [
-                'label' => $v,
-                'kind' => 'config',
-                'ovh_label' => 'vps_os',
-                'ovh_value' => $v,
-                'ovh_option_plan_code' => self::impliedLicense($v, $licenses),
-            ],
-            $os
-        ));
-
-        // The visible label becomes a friendly "City, Country" name (Datacenters::label),
-        // while ovh_value stays the raw OVH datacenter code. All consumers (map(),
-        // cartSelection(), cartStockData(), applyDatacenterStock()) resolve via the
-        // option_map's ovh_value, so the order and the stock UX keep working unchanged.
-        $dcCount = self::syncDropdown($pid, $gid, self::GROUP_DATACENTER, array_map(
-            static fn (string $v): array => ['label' => Datacenters::label($v), 'kind' => 'config', 'ovh_label' => 'vps_datacenter', 'ovh_value' => $v],
-            $datacenters
-        ));
-
-        $desired = [self::GROUP_OS, self::GROUP_DATACENTER];
-        $optCount = 0;
-        foreach (self::sellableFamilies($options) as $family => $addons) {
-            // One dropdown per family. Mandatory families (storage, ...) omit "None"
-            // and lead with the OVH default; optional ones keep "None" first.
-            $subs = self::familySubOptions($addons);
-            if (!$subs) {
-                continue;
-            }
-            $optCount += self::syncDropdown($pid, $gid, ucfirst($family), $subs);
-            $desired[] = ucfirst($family);
+        $counts = [];
+        foreach ($dropdowns as $name => $subs) {
+            $counts[$name] = self::syncDropdown($pid, $gid, $name, $subs, $identities[$name]);
         }
 
         // Drop dropdowns that are no longer generated (family gone from the
         // catalog), including their sub-options and pricing rows.
-        $stale = Capsule::table('tblproductconfigoptions')
-            ->where('gid', $gid)->whereNotIn('optionname', $desired)->pluck('id');
-        foreach ($stale as $oid) {
-            $subIds = Capsule::table('tblproductconfigoptionssub')->where('configid', $oid)->pluck('id');
-            foreach ($subIds as $sid) {
-                Capsule::table('tblpricing')->where('type', 'configoptions')->where('relid', $sid)->delete();
+        foreach (self::staleOptions($gid, array_keys($dropdowns)) as $option) {
+            foreach (Capsule::table('tblproductconfigoptionssub')->where('configid', $option->id)->pluck('id') as $sid) {
+                self::deleteSub((int) $sid);
             }
-            Capsule::table('tblproductconfigoptionssub')->where('configid', $oid)->delete();
-            Capsule::table('tblproductconfigoptions')->where('id', $oid)->delete();
+            Capsule::table('tblproductconfigoptions')->where('id', $option->id)->delete();
         }
 
-        Helper::log('configoptions:generate', ['pid' => $pid, 'plan' => $planCode], [
-            'os' => $osCount, 'datacenters' => $dcCount, 'options' => $optCount,
-        ], true);
+        $osCount = $counts[self::GROUP_OS];
+        $dcCount = $counts[self::GROUP_DATACENTER];
+        return ['group_id' => $gid, 'os' => $osCount, 'datacenters' => $dcCount, 'options' => array_sum($counts) - $osCount - $dcCount];
+    }
 
-        return ['group_id' => $gid, 'os' => $osCount, 'datacenters' => $dcCount, 'options' => $optCount];
+    /** @param list<string> $desired */
+    private static function staleOptions(int $gid, array $desired): iterable
+    {
+        return Capsule::table('tblproductconfigoptions')->where('gid', $gid)->whereNotIn('optionname', $desired)->get();
+    }
+
+    private static function deleteSub(int $subId): void
+    {
+        Capsule::table('tblpricing')->where('type', 'configoptions')->where('relid', $subId)->delete();
+        Capsule::table('tblproductconfigoptionssub')->where('id', $subId)->delete();
     }
 
     /**
-     * Create or sync one configurable option (dropdown). Existing sub-options
-     * (matched by name with the out-of-stock marker stripped, so a datacenter
-     * renamed by the stock pass still matches) are KEPT with their pricing rows
-     * untouched; missing ones are inserted at price 0; ones no longer desired
-     * are deleted together with their pricing. The option-map entries are
-     * rewritten from scratch by the caller's delete + these inserts.
+     * Sub-options of one dropdown keyed by canonical name: the out-of-stock
+     * marker is stripped, so a datacenter marked by the stock pass still matches.
      *
-     * @param list<array<string,string>> $subOptions
+     * @return array<string,int>
      */
-    private static function syncDropdown(int $pid, int $gid, string $optionName, array $subOptions): int
+    private static function existingSubs(int $gid, string $optionName): array
+    {
+        $configId = Capsule::table('tblproductconfigoptions')
+            ->where('gid', $gid)->where('optionname', $optionName)->value('id');
+        $subs = [];
+        if ($configId) {
+            foreach (Capsule::table('tblproductconfigoptionssub')->where('configid', $configId)->get() as $row) {
+                $subs[self::stripMarker((string) $row->optionname)] = (int) $row->id;
+            }
+        }
+        return $subs;
+    }
+
+    /** @return array<string,string> name => OVH identity, from the current option_map */
+    private static function identities(int $pid, string $optionName): array
+    {
+        $out = [];
+        foreach (Capsule::table(Database::OPTION_MAP)->where('pid', $pid)->where('whmcs_option_group', $optionName)->get() as $row) {
+            $out[(string) $row->whmcs_option_value] = self::ovhIdentity((array) $row);
+        }
+        return $out;
+    }
+
+    /**
+     * Create or sync one configurable option (dropdown) following
+     * {@see planDropdown()}. The option-map entries are rewritten from scratch by
+     * the caller's delete + these inserts.
+     *
+     * @param list<array<string,mixed>> $subOptions
+     * @param array<string,string> $identities
+     */
+    private static function syncDropdown(int $pid, int $gid, string $optionName, array $subOptions, array $identities): int
     {
         if (!$subOptions) {
             return 0;
@@ -527,21 +706,17 @@ class ConfigOptions
             ]);
         }
 
-        // Existing sub-options keyed by canonical (marker-stripped) name. The
-        // stored name is kept as-is; the stock pass owns the visible marker.
-        $existingSubs = [];
-        foreach (Capsule::table('tblproductconfigoptionssub')->where('configid', $configId)->get() as $row) {
-            $existingSubs[self::stripMarker((string) $row->optionname)] = (int) $row->id;
-        }
+        $plan = self::planDropdown(self::existingSubs($gid, $optionName), $identities, $subOptions);
 
         $sort = 0;
-        $kept = [];
         foreach ($subOptions as $sub) {
             $label = $sub['label'];
-            if (isset($existingSubs[$label])) {
-                $subId = $existingSubs[$label];
-                Capsule::table('tblproductconfigoptionssub')->where('id', $subId)
+            if (isset($plan['keep'][$label])) {
+                Capsule::table('tblproductconfigoptionssub')->where('id', $plan['keep'][$label])
                     ->update(['sortorder' => $sort++, 'hidden' => 0]);
+            } elseif (isset($plan['rename'][$label])) {
+                Capsule::table('tblproductconfigoptionssub')->where('id', $plan['rename'][$label]['id'])
+                    ->update(['optionname' => $label, 'sortorder' => $sort++, 'hidden' => 0]);
             } else {
                 $subId = (int) Capsule::table('tblproductconfigoptionssub')->insertGetId([
                     'configid' => $configId,
@@ -551,7 +726,6 @@ class ConfigOptions
                 ]);
                 self::zeroPricing('configoptions', $subId);
             }
-            $kept[$subId] = true;
 
             Capsule::table(Database::OPTION_MAP)->insert([
                 'pid' => $pid,
@@ -566,13 +740,8 @@ class ConfigOptions
             ]);
         }
 
-        // Remove sub-options no longer offered (e.g. an excluded family), with
-        // their pricing rows.
-        foreach ($existingSubs as $subId) {
-            if (!isset($kept[$subId])) {
-                Capsule::table('tblpricing')->where('type', 'configoptions')->where('relid', $subId)->delete();
-                Capsule::table('tblproductconfigoptionssub')->where('id', $subId)->delete();
-            }
+        foreach ($plan['remove'] as $subId) {
+            self::deleteSub($subId);
         }
 
         return count($subOptions);

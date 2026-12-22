@@ -13,8 +13,7 @@
     var cfg = {
         pid: $root.data("pid"),
         csrf: $root.data("csrf"),
-        ajaxUrl: $root.data("ajax"),
-        hasOptions: String($root.data("has-options")) === "1"
+        ajaxUrl: $root.data("ajax")
     };
 
     // --- Relocate the panel into the Module Settings tab -------------------
@@ -67,15 +66,14 @@
         $("#ovhvps_product_status").css("color", colors[kind] || "#333").text(msg);
     }
 
-    $(document).on("click", "#ovhvps_gen_btn", function (e) {
-        e.preventDefault();
-        if (cfg.hasOptions && !window.confirm("Options already exist for this product. This syncs them with the OVH catalog: existing options keep their prices, new ones start at price 0, and options no longer offered are removed. Continue?")) {
-            return;
-        }
-        status("work", "Syncing catalog and generating options…");
+    // The server answers "Confirm" with the exact list of changes; nothing is
+    // written until it is sent back with that list's confirm code.
+    function generate(confirmCode) {
+        status("work", "Syncing catalog and checking options…");
+        $("#ovhvps_product_plan").remove();
         $.ajax({
             url: cfg.ajaxUrl, method: "POST", dataType: "json",
-            data: { action: "admin_setup_options", pid: cfg.pid, csrf: cfg.csrf }
+            data: { action: "admin_setup_options", pid: cfg.pid, csrf: cfg.csrf, confirm: confirmCode || "" }
         })
             .done(function (res) {
                 if (!res || res.status === "Error") {
@@ -83,11 +81,36 @@
                     return;
                 }
                 var d = res.data || {};
+                if (res.status === "Confirm") {
+                    status("work", res.message);
+                    showPlan(d);
+                    return;
+                }
                 status("ok", (res.message || "Done.") + " (OS: " + (d.os || 0) +
                     ", Datacenters: " + (d.datacenters || 0) + ", Extras: " + (d.options || 0) +
                     "). Refresh the page and set prices on any NEW extras (existing prices were kept).");
-                cfg.hasOptions = true;
             })
             .fail(function () { status("err", "Network error."); });
+    }
+
+    function showPlan(plan) {
+        var $list = $('<ul style="max-height:260px;overflow:auto;margin:8px 0">');
+        $.each(plan.lines || [], function (i, line) {
+            $list.append($("<li>").text(line).css("color", line.indexOf("REMOVE") === 0 ? "#842029" : ""));
+        });
+        $('<div id="ovhvps_product_plan" style="margin-top:10px">')
+            .append($("<strong>").text("Changes to apply. Options not listed keep their name and price."))
+            .append($list)
+            .append($('<button type="button" class="btn btn-danger">').text("Apply these changes")
+                .on("click", function () { generate(plan.confirm); }))
+            .append(" ")
+            .append($('<button type="button" class="btn btn-default">').text("Cancel")
+                .on("click", function () { $("#ovhvps_product_plan").remove(); status("ok", "Cancelled; no option was changed."); }))
+            .appendTo($root);
+    }
+
+    $(document).on("click", "#ovhvps_gen_btn", function (e) {
+        e.preventDefault();
+        generate("");
     });
 })(jQuery);

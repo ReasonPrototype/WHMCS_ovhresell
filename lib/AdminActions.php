@@ -35,8 +35,7 @@ class AdminActions
                     if ($planCode === '') {
                         return self::err('Set the VPS Plan Code on the product first.');
                     }
-                    $res = ConfigOptions::generate((int) ($params['pid'] ?? 0), $endpoint, $subsidiary, $planCode);
-                    return self::ok('Configurable options generated.', $res);
+                    return self::generateOptions($params, $input, $endpoint, $subsidiary, $planCode);
 
                 case 'admin_retry_provision':
                     $res = Provisioning::order($params);
@@ -155,8 +154,7 @@ class AdminActions
                         return self::err('Set the VPS Plan Code on the product first.');
                     }
                     Catalog::sync(OvhClient::fromParams($params), $endpoint, $subsidiary);
-                    $res = ConfigOptions::generate((int) ($params['pid'] ?? 0), $endpoint, $subsidiary, $planCode);
-                    return self::ok('Catalog synced and configurable options generated.', $res);
+                    return self::generateOptions($params, $input, $endpoint, $subsidiary, $planCode);
 
                 default:
                     return self::err('Unknown admin action: ' . $action);
@@ -165,6 +163,25 @@ class AdminActions
             Helper::log('admin:' . $action, ['service_id' => $serviceId], $e->getMessage(), false, $serviceId);
             return self::err($e->getMessage());
         }
+    }
+
+    /**
+     * Generate the configurable options, but never change an existing set
+     * before the admin has confirmed the exact list of changes. If the catalog
+     * moved in between, the new list is shown instead of being applied.
+     *
+     * @param array<string, mixed> $params
+     * @param array<string, mixed> $input
+     * @return array{status:string, message:string, data:mixed}
+     */
+    private static function generateOptions(array $params, array $input, string $endpoint, string $subsidiary, string $planCode): array
+    {
+        $pid = (int) ($params['pid'] ?? 0);
+        $preview = ConfigOptions::preview($pid, $endpoint, $subsidiary, $planCode);
+        if ($preview['lines'] !== [] && (string) ($input['confirm'] ?? '') !== $preview['confirm']) {
+            return ['status' => 'Confirm', 'message' => 'Nothing was changed yet: review the changes first.', 'data' => $preview];
+        }
+        return self::ok('Configurable options generated.', ConfigOptions::generate($pid, $endpoint, $subsidiary, $planCode));
     }
 
     /**

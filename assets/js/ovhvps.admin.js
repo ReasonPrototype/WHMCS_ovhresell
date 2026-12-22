@@ -33,6 +33,10 @@
             if (!window.confirm("Are you sure?")) { return; }
         }
 
+        send(data);
+    });
+
+    function send(data) {
         status("work", "Working…");
         $.ajax({ url: cfg.ajaxUrl, method: "POST", dataType: "json", data: data })
             .done(function (res) {
@@ -40,9 +44,19 @@
                     status("err", (res && res.message) || "Failed.");
                     return;
                 }
+                if (res.status === "Confirm") {
+                    var lines = res.data.lines;
+                    var shown = lines.slice(0, 25).join("\n") + (lines.length > 25 ? "\n… and " + (lines.length - 25) + " more (the product page lists all)" : "");
+                    if (window.confirm("Apply these changes to the configurable options?\n\n" + shown)) {
+                        send($.extend({}, data, { confirm: res.data.confirm }));
+                    } else {
+                        status("ok", "Cancelled; no option was changed.");
+                    }
+                    return;
+                }
                 var extra = res.data ? " " + JSON.stringify(res.data) : "";
                 status("ok", (res.message || "Done.") + extra);
             })
             .fail(function () { status("err", "Network error."); });
-    });
+    }
 })(jQuery);
