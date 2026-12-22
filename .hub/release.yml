@@ -1,0 +1,15 @@
+perfil: 1
+tipo: php
+php: "8.2"
+construir:
+  composer: sim
+  npm: não
+origem: /
+excluir:
+  - /.gitattributes
+  - /.gitignore
+destinos:
+  - de: /
+    para: modules/servers/ovhvps/
+ioncube:
+  modo: nenhum
