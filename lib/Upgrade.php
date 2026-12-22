@@ -313,7 +313,7 @@ class Upgrade
 
     /**
      * Upgrade the VPS to a stronger model in place (same serviceName) via the OVH
-     * order/upgrade flow. Gated by availableUpgrade (so a downgrade or unsupported
+     * order/upgrade flow. Gated by the offers OVH lists for this service (so a downgrade or unsupported
      * target is refused), with a GET simulate as the dry-run before the paid POST.
      * On success, reflects the new model locally and guarantees auto-renew; the
      * resize + reboot complete asynchronously on OVH (cron refreshes model_json).
@@ -324,7 +324,7 @@ class Upgrade
     {
         $available = [];
         try {
-            $raw = $client->get('/vps/' . $serviceName . '/availableUpgrade');
+            $raw = $client->get('/order/upgrade/vps/' . $serviceName);
             $available = is_array($raw) ? $raw : [];
         } catch (\Throwable $e) {
             Helper::log('upgrade:availableUpgrade', ['service' => $serviceName], $e->getMessage(), false, $serviceId);
@@ -335,13 +335,14 @@ class Upgrade
 
         try {
             // Simulate (dry-run, capture cost) then place the auto-paid upgrade order.
-            $simulate = (array) $client->get('/order/upgrade/vps/' . $serviceName . '/' . $targetPlan);
-            [$expectedCost, $currency] = Provisioning::extractPrice($simulate);
+            $simulate = (array) $client->get('/order/upgrade/vps/' . $serviceName . '/' . $targetPlan, ['quantity' => 1]);
+            [$expectedCost, $currency] = Provisioning::extractPrice((array) ($simulate['order'] ?? []));
             $order = (array) $client->post('/order/upgrade/vps/' . $serviceName . '/' . $targetPlan, [
                 'quantity' => 1,
                 'autoPayWithPreferredPaymentMethod' => true,
             ]);
-            $orderId = (string) ($order['orderId'] ?? '');
+            // Response is {operation, order}: the paid order is nested.
+            $orderId = (string) ($order['order']['orderId'] ?? '');
 
             self::recordOrder($serviceId, 'upgrade-plan', '', $orderId, [
                 'targetPlan' => $targetPlan,

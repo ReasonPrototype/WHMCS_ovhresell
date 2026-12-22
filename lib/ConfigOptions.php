@@ -467,11 +467,7 @@ class ConfigOptions
 
         $desired = [self::GROUP_OS, self::GROUP_DATACENTER];
         $optCount = 0;
-        foreach (self::groupOptionsByFamily($options) as $family => $addons) {
-            if ($family === 'os') {
-                // Handled as the implied license on each OS image above.
-                continue;
-            }
+        foreach (self::sellableFamilies($options) as $family => $addons) {
             // One dropdown per family. Mandatory families (storage, ...) omit "None"
             // and lead with the OVH default; optional ones keep "None" first.
             $subs = self::familySubOptions($addons);
@@ -600,6 +596,22 @@ class ConfigOptions
                 'annually' => 0, 'biennially' => 0, 'triennially' => 0,
             ]);
         }
+    }
+
+    /**
+     * The addon families offered as dropdowns: everything except `os` (the
+     * license implied by each OS image) and the cPanel/Plesk license families,
+     * which OVH would bill to the reseller. Pure: no WHMCS/DB dependency.
+     *
+     * @param list<array<string,mixed>> $options
+     * @return array<string, list<array<string,mixed>>>
+     */
+    public static function sellableFamilies(array $options): array
+    {
+        return array_diff_key(
+            self::groupOptionsByFamily($options),
+            array_flip(array_merge(['os'], self::EXCLUDED_FAMILIES))
+        );
     }
 
     /**

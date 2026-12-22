@@ -70,7 +70,11 @@ class Actions
                     $client->delete('/vps/' . $serviceName . '/snapshot');
                     return self::ok('msg_snapshot_deleted');
                 case 'task':
+                    // Client-supplied: digits only, so it cannot steer the API path.
                     $taskId = (string) ($input['task_id'] ?? '');
+                    if (!ctype_digit($taskId)) {
+                        return self::err('Invalid task id.');
+                    }
                     return self::ok('', $client->get('/vps/' . $serviceName . '/tasks/' . $taskId));
 
                 // --- F7: full parity ---
@@ -193,12 +197,7 @@ class Actions
 
     private static function consoleUrl(OvhClient $client, string $serviceName): string
     {
-        // Returns an HTTPS noVNC URL. openConsoleAccess primes a fresh session.
-        try {
-            $client->post('/vps/' . $serviceName . '/openConsoleAccess');
-        } catch (\Throwable $e) {
-            // Not all ranges expose openConsoleAccess; getConsoleUrl still works.
-        }
+        // Returns an HTTPS noVNC URL.
         $url = $client->post('/vps/' . $serviceName . '/getConsoleUrl');
         return is_string($url) ? $url : (string) ($url['url'] ?? '');
     }

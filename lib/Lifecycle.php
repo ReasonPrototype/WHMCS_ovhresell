@@ -244,7 +244,7 @@ class Lifecycle
      *
      * @param array<string, mixed> $params
      */
-    public static function confirmTermination(array $params, string $token, string $reason = 'Customer cancellation'): array
+    public static function confirmTermination(array $params, string $token): array
     {
         $serviceName = self::serviceName($params);
         if ($serviceName === null) {
@@ -253,7 +253,7 @@ class Lifecycle
         try {
             OvhClient::fromParams($params)->post('/vps/' . $serviceName . '/confirmTermination', [
                 'token' => $token,
-                'reason' => $reason,
+                'reason' => 'NOT_NEEDED_ANYMORE', // service.TerminationReasonEnum
             ]);
             self::markTokenPending((int) ($params['serviceid'] ?? 0), false);
             return ['success' => true, 'message' => 'Termination confirmed for ' . $serviceName . '.'];
