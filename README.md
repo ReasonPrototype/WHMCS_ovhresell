@@ -1,6 +1,6 @@
 # 🖥️ WHMCS OVHcloud reseller module
 
-![Version](https://img.shields.io/badge/version-1.2.0-089bd6)
+![Version](https://img.shields.io/badge/version-1.2.1-089bd6)
 ![WHMCS](https://img.shields.io/badge/WHMCS-9.0.x-1c4587)
 ![PHP](https://img.shields.io/badge/PHP-8.2%20%7C%208.3-777bb4)
 ![OVHcloud](https://img.shields.io/badge/OVHcloud-VPS%20API%20v6-123f6d)
@@ -23,7 +23,7 @@ Plesk images are never offered (their licenses would be billed to you).
 
 ## 📑 Table of contents
 
-1. [What's new in 1.2.0](#-whats-new-in-120)
+1. [What's new in 1.2.1](#-whats-new-in-121)
 2. [What it does / does not do](#-what-it-does)
 3. [How the code is organised](#-how-the-code-is-organised)
 4. [Requirements](#-requirements)
@@ -46,7 +46,7 @@ Plesk images are never offered (their licenses would be billed to you).
 
 ---
 
-## 🆕 What's new in 1.2.0
+## 🆕 What's new in 1.2.1
 
 - **WHMCS 9 login fixed.** The encrypted Access Hash is read correctly, and a missing key is
   reported clearly instead of OVH's *"You must login first"*.
