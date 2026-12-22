@@ -157,12 +157,20 @@ class Helper
 
         $appKey      = trim((string) ($params['serverusername'] ?? ''));
         $appSecret   = trim((string) ($params['serverpassword'] ?? ''));
-        $consumerKey = trim((string) ($params['serveraccesshash'] ?? ''));
         $endpoint    = self::endpointKey($params);
 
         if ($appKey === '' || $appSecret === '') {
             throw new \RuntimeException(
                 'OVH credentials missing. Set Application Key (Username) and Application Secret (Password) on the assigned server.'
+            );
+        }
+
+        // Without a consumer key OVH answers a bare "You must login first", which
+        // reads like a WHMCS login problem. Stop here with the actual cause.
+        $consumerKey = self::consumerKey($params);
+        if ($consumerKey === '') {
+            throw new \RuntimeException(
+                'OVH Consumer Key missing or unreadable. Re-enter it in the Access Hash field of the server, save, and test again.'
             );
         }
 
@@ -172,7 +180,55 @@ class Helper
             );
         }
 
-        return new Api($appKey, $appSecret, $endpoint, $consumerKey !== '' ? $consumerKey : null);
+        return new Api($appKey, $appSecret, $endpoint, $consumerKey);
+    }
+
+    /**
+     * The OVH Consumer Key for these params: the Access Hash WHMCS passed, or,
+     * when that arrives empty (seen on Test Connection after a WHMCS 9 update),
+     * the one saved on the matching ovhvps server. The saved server is only used
+     * when its Application Key is the one being used, so keys are never mixed.
+     *
+     * @param array<string, mixed> $params
+     */
+    public static function consumerKey(array $params): string
+    {
+        $key = self::readConsumerKey((string) ($params['serveraccesshash'] ?? ''));
+        $appKey = trim((string) ($params['serverusername'] ?? ''));
+        if ($key !== '' || $appKey === '') {
+            return $key;
+        }
+
+        try {
+            $query = Capsule::table('tblservers')->where('type', 'ovhvps')->where('username', $appKey);
+            $serverId = (int) ($params['serverid'] ?? 0);
+            if ($serverId > 0) {
+                $query = $query->where('id', $serverId);
+            }
+            $server = $query->first();
+        } catch (\Throwable $e) {
+            return '';
+        }
+        return $server ? self::readConsumerKey((string) ($server->accesshash ?? '')) : '';
+    }
+
+    /**
+     * Read a consumer key from an Access Hash value that may be plain text
+     * (older WHMCS) or encrypted (tblservers.accesshash on WHMCS 9). Returns ''
+     * when neither form looks like a key, so ciphertext is never sent to OVH.
+     */
+    public static function readConsumerKey(string $stored): string
+    {
+        $stored = trim($stored);
+        if ($stored === '' || preg_match('/^[A-Za-z0-9]{32}$/', $stored) === 1) {
+            return $stored;
+        }
+        foreach ([trim(self::decrypt($stored)), $stored] as $candidate) {
+            if (preg_match('/^[A-Za-z0-9]{16,64}$/', $candidate) === 1) {
+                return $candidate;
+            }
+        }
+        return '';
     }
 
     public static function bool(string $value): bool
@@ -313,6 +369,7 @@ class Helper
 
         $params = [
             'serviceid' => $serviceId,
+            'serverid' => (int) $hosting->server,
             'pid' => (int) $hosting->packageid,
             'userid' => (int) $hosting->userid,
             'domain' => (string) $hosting->domain,
@@ -363,6 +420,7 @@ class Helper
 
         $params = [
             'pid' => $pid,
+            'serverid' => (int) $serverId,
             'serverhostname' => $server->hostname ?? '',
             'serverusername' => $server->username ?? '',
             'serverpassword' => $password,

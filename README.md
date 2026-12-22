@@ -89,7 +89,7 @@ Released 2026-07-17. Highlights since 1.0.0:
 | **Catalog watchdog** | Daily diff of the live OVH catalog against the synced copy, for the plans you sell: plan withdrawn, OS images added/retired, addons changed, any price change. One admin email per upstream change, with a WHMCS-price vs OVH-price margin recap, so you re-check your margins before accepting the new catalog. |
 | **Suspend / unsuspend** | Maps to OVH `stop` / `start`. |
 | **Automatic cancellation** | On a cancellation request the module pauses OVH auto-renewal (`renew.automatic=false`, no email token) so OVH stops billing you; the VPS keeps running until the paid term ends and then lapses (OVH deletes it after its grace period). The admin *Pause Renewal* button drives the same flow end to end: it pauses OVH auto-renewal AND registers a WHMCS cancellation request (End of Billing Period), so WHMCS cancels the service and stops invoicing at the due date instead of leaving it Active forever; *Resume Auto-Renew* undoes both. |
-| **Option & model upgrades** | When a customer buys an extra (backup, snapshot, additional disk, IP, Veeam) mid-term, the module orders it on the existing VPS (`cartServiceOption`). It also upgrades the VPS to a bigger model in place (`ChangePackage` to a larger plan, via OVH `order/upgrade`). Both are add-only, auto-paid, and gated (orderability/`availableUpgrade` + a dry-run before every charge). When the in-place model upgrade settles, the customer gets the **"OVH VPS Upgrade Complete"** email with the new specs. |
+| **Option & model upgrades** | When a customer buys an extra (backup, snapshot, additional disk, IP, Veeam) mid-term, the module orders it on the existing VPS (`cartServiceOption`). It also upgrades the VPS to a bigger model in place (`ChangePackage` to a larger plan, via OVH `order/upgrade`). Both are add-only, auto-paid, and gated (orderability/OVH upgrade offers + a dry-run before every charge). When the in-place model upgrade settles, the customer gets the **"OVH VPS Upgrade Complete"** email with the new specs. |
 | **Customer control panel** | Power, VNC console, OS reinstall (image list served instantly from a cron-warmed cache, with a loading/retry state), snapshots (paid OVH option: the tab unlocks when the service includes it, otherwise it shows an upgrade button), automated backups with point-in-time restore (the mandatory Standard tier ships with every service; a paid OVH option since the 2027 range), additional disks with an "Add storage" upsell, IPs + reverse DNS, secondary DNS. Every service gets the full panel; Linux images (Docker and n8n included) also get the automated access bootstrap and access email. |
 | **n8n tab** | When the installed OS is an n8n image, the client area shows an **n8n** tab with the editor URL (port 5678 by default) IN ADDITION to all the normal tabs. |
 | **Admin service panel** | All client actions plus admin-only controls: sync catalog, generate options, retry provisioning, set `serviceName` manually, confirm immediate termination, pause/resume auto-renew (kept in sync with a WHMCS cancellation request), and view OVH cost (your margin). |
@@ -100,7 +100,7 @@ Released 2026-07-17. Highlights since 1.0.0:
 | Limitation | Why |
 |---|---|
 | **No option removal / downgrade** via `ChangePackage` | OVH options are cancelled separately from the order flow; the OVH API does not expose an in-cart removal, so the module is **add-only** and refuses removals/reductions with a clear message rather than silently desyncing WHMCS from OVH. |
-| **No model downgrade** (e.g. VPS-3 → VPS-1) | OVH does not support shrinking a VPS in place; it requires a brand-new VPS plus a manual migration. The module refuses any target that is not in the VPS's `availableUpgrade` list. |
+| **No model downgrade** (e.g. VPS-3 → VPS-1) | OVH does not support shrinking a VPS in place; it requires a brand-new VPS plus a manual migration. The module refuses any target that is not in the upgrade offers OVH lists for the VPS. |
 | **Immediate hard-termination needs a token** | OVH emails a confirmation token to the account holder for an instant `POST /terminate`. The automatic path (pause auto-renew) needs no token; for immediate deletion, click Terminate then paste the token into *Confirm Termination* on the admin panel. |
 | **Usage graphs are best-effort** | OVH deprecated `/use` and `/monitoring`; the module reads `/statistics`, whose exact contract varies by VPS generation. |
 | **First order on a brand-new OVH account may 403** | OVH may require a manual anti-fraud review on the first order of a new account. Validate with one test order before going live. |
@@ -225,6 +225,11 @@ Click **Test Connection** → it should report `Connected to OVH account <nichan
 Then put this server in a **Server Group** and link your products to that group.
 
 > If the Hostname is empty or invalid, the module defaults to `ovh-eu`.
+
+> ⚠️ **After updating to WHMCS 9**: WHMCS now stores the Access Hash encrypted. The module
+> reads both forms, but if Test Connection says *"OVH Consumer Key missing or unreadable"*
+> (older module versions showed OVH's own *"You must login first"*), paste the Consumer Key
+> into **Access Hash** again, save the server and re-test.
 
 ---
 
@@ -374,7 +379,7 @@ order right now. The module keeps WHMCS in sync:
 - **Upgrades** (`ChangePackage`): when the customer buys an extra (backup, snapshot,
   additional disk, IP, Veeam) mid-term, the module orders it on the existing VPS
   (`cartServiceOption`); it also upgrades the VPS to a bigger model in place via OVH
-  `order/upgrade`. Both are *add-only*, auto-paid, and gated (orderability/`availableUpgrade`
+  `order/upgrade`. Both are *add-only*, auto-paid, and gated (orderability/OVH upgrade offers
   + dry-run); the model resize reboots the VPS, the cron refreshes the model afterwards
   and emails the customer the **"OVH VPS Upgrade Complete"** summary.
   Removals and downgrades are refused with a message.
@@ -548,7 +553,7 @@ falls back to its raw code). Re-run "Generate OVH options" after changing it.
 ## 🗺️ Roadmap
 
 - **Auto-wiring of WHMCS "Package Upgrades"**: option and in-place model upgrades
-  (`ChangePackage`) are built and gated (orderability/`availableUpgrade` + dry-run); what
+  (`ChangePackage`) are built and gated (orderability/OVH upgrade offers + dry-run); what
   remains is auto-configuring the product's *Package Upgrades* from the catalog (it writes
   WHMCS core tables, so it needs a WHMCS schema check first). For now, enable those manually.
 
