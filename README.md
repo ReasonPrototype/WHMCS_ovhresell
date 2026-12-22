@@ -1,6 +1,6 @@
 # 🖥️ WHMCS OVHcloud reseller module
 
-![Version](https://img.shields.io/badge/version-1.1.0-089bd6)
+![Version](https://img.shields.io/badge/version-1.2.0-089bd6)
 ![WHMCS](https://img.shields.io/badge/WHMCS-9.0.x-1c4587)
 ![PHP](https://img.shields.io/badge/PHP-8.2%20%7C%208.3-777bb4)
 ![OVHcloud](https://img.shields.io/badge/OVHcloud-VPS%20API%20v6-123f6d)
@@ -23,7 +23,7 @@ Plesk images are never offered (their licenses would be billed to you).
 
 ## 📑 Table of contents
 
-1. [What's new in 1.1.0](#-whats-new-in-110)
+1. [What's new in 1.2.0](#-whats-new-in-120)
 2. [What it does / does not do](#-what-it-does)
 3. [How the code is organised](#-how-the-code-is-organised)
 4. [Requirements](#-requirements)
@@ -43,6 +43,26 @@ Plesk images are never offered (their licenses would be billed to you).
 18. [Roadmap](#-roadmap)
 19. [Disclaimer & trademarks](#-disclaimer--trademarks)
 20. [License](#-license)
+
+---
+
+## 🆕 What's new in 1.2.0
+
+- **WHMCS 9 login fixed.** The encrypted Access Hash is read correctly, and a missing key is
+  reported clearly instead of OVH's *"You must login first"*.
+- **Renew Only When Paid** (new product setting, off by default). OVH auto-renew stays off
+  and the module buys each OVH renewal after the customer pays it in WHMCS, so a customer
+  who leaves after one month no longer costs you part of the next one. **Needs three more
+  rights on the OVH key** - see [Renew Only When Paid](#renew-only-when-paid).
+- **No double purchases.** A checkout that gets no answer from OVH is checked before
+  anything is ordered again.
+- **Safer Generate OVH options.** Every change is listed, with prices and services
+  affected, and nothing is written until you confirm.
+- **2027 range disks.** The mandatory base disk (*Storage*) is now separate from the
+  additional disks (*Disk*); picking an extra disk used to drop the base one. Click
+  *Generate OVH options* on each 2027 product and review the prices of both lists.
+- **Suspended customers** can no longer operate the VPS from the client area.
+- OVH API: model upgrades, termination and console follow the current API schema.
 
 ---
 
@@ -128,6 +148,7 @@ ovhvps/
 │   ├── OvhApiException.php
 │   ├── Provisioning.php  # The full order-cart → checkout → resolve serviceName flow
 │   ├── Lifecycle.php     # suspend/unsuspend/terminate, stop/resume auto-renew
+│   ├── Renewal.php       # Renew Only When Paid: buys OVH renewals after payment
 │   ├── Catalog.php       # Sync + read the OVH public VPS catalog into cache tables
 │   ├── Availability.php  # OVH stock → WHMCS native stock control (hourly)
 │   ├── ConfigOptions.php # Generate WHMCS configurable options + map selections to OVH
@@ -199,6 +220,10 @@ PUT    /vps*
 DELETE /vps*
 GET    /order*
 POST   /order*
+GET    /service/*            # Renew Only When Paid
+POST   /service/*            # Renew Only When Paid
+POST   /me/order/*           # Renew Only When Paid: pays the renewal order
+GET    /auth/currentCredential
 GET    /services*
 PUT    /services*
 ```
@@ -249,6 +274,7 @@ Then put this server in a **Server Group** and link your products to that group.
    | **Default Datacenter** | e.g. `GRA` (**required** - the plan's only mandatory config) |
    | **Auto Delete On Terminate** | on (automatic cancellation at end of term) |
    | **Request Immediate Termination** | off (only enable for token-based instant termination) |
+   | **Renew Only When Paid** | see [Renew Only When Paid](#renew-only-when-paid) before enabling |
 
 3. **Save** the product.
 4. At the bottom of the product edit page a panel appears: **"OVH VPS - configurable
@@ -324,12 +350,44 @@ than the customer paid.
 
 - Multi-year works because the OVH commitment **re-commits itself** every 12 months
   (`REACTIVATE_ENGAGEMENT`), always at the best price. The module sets
-  `renew.automatic = true` after the order so this happens.
+  `renew.automatic = true` after the order so this happens (with *Renew Only When Paid*,
+  only until the last 60 days of the term).
 - **Requirement:** a synced catalog (click *Generate OVH options* or *Sync Catalog*).
 - **Fallback:** without a synced catalog, or for an unknown cycle, it uses the product's
   **Billing Duration** / **Pricing Mode** fields (so the safe default is `P1M` / `default`).
 - The price you charge the customer is set on the product's **Pricing** tab (monthly,
   annual, ...) - the module only handles the term ordered on OVH.
+
+### Renew Only When Paid
+
+With auto-renew on, OVH realigns the service to the 1st of the month and charges you before
+the customer's next invoice is due (and, per OVH's terms, it must be switched off before the
+19th to avoid the next charge). With this setting on, the module keeps auto-renew **off** and
+compares the OVH expiry with the WHMCS **Next Due Date**, i.e. what the customer has paid for:
+
+| Situation | What the module does |
+|---|---|
+| Customer paid beyond the OVH expiry | orders and pays the renewal in the last 7 days (never more months than were paid) |
+| Not paid, 5 days and 1 day before expiry | emails the customer (*OVH VPS Renewal Due*) and the admins; buys nothing |
+| Not paid at expiry | **OVH suspends the VPS and deletes it a few days later** |
+| Cancelled at the end of the period | keeps the VPS until the paid period ends |
+| Paid, but the renewal keeps failing | retries hourly, emails you, and 2 days before expiry switches OVH auto-renew back on |
+| Annual term | left alone until its last 60 days |
+
+To enable it:
+
+1. Create a new OVH key with **all** the rights listed in [OVH API credentials](#-ovh-api-credentials) and
+   put it on the server. The OVH account needs a valid default payment method.
+2. On an inexpensive VPS, open the service in the WHMCS admin and click **Check Renewal**: it
+   lists missing rights and OVH's own dry-run price, and buys nothing.
+3. Click **Renew Now** (it asks first): this buys one real month. Confirm in the OVH Manager
+   that the order was paid and the expiry moved by one month.
+4. Tick **Renew Only When Paid** on the product. It applies to all of its services, existing
+   ones included.
+
+Keep the WHMCS invoice generation several days ahead of the due date, so customers can pay in
+time. Customers who pay on the due date itself may find the VPS already suspended until the
+renewal is processed.
 
 ---
 

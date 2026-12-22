@@ -8,4 +8,13 @@ namespace OvhVps;
  */
 class OvhApiException extends \RuntimeException
 {
+    /**
+     * True when OVH answered and refused the request. Timeouts and 5xx are not
+     * refusals: the request may have gone through, so an order must not be
+     * blindly sent again.
+     */
+    public static function isRefusal(\Throwable $e): bool
+    {
+        return $e instanceof self && $e->getCode() >= 400 && $e->getCode() < 500 && $e->getCode() !== 408;
+    }
 }

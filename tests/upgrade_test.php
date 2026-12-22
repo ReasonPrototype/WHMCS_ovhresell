@@ -78,4 +78,12 @@ check('target present (strings)', Upgrade::isUpgradeTarget(['vps-2025-model5', '
 check('empty list -> false', Upgrade::isUpgradeTarget([], 'vps-2025-model4'), false);
 check('empty target -> false', Upgrade::isUpgradeTarget($avail, ''), false);
 
+// Base storage is part of the VPS: never added or removed on a running one, and
+// a paid switch must be refused instead of silently accepted.
+$opt = static fn (string $code): array => ['planCode' => $code, 'quantity' => 1];
+check('base storage is not an extra', Upgrade::withoutBaseStorage([$opt('option-storage-local-2027-model2'), $opt('option-additional-disk-2027-100g')]), [$opt('option-additional-disk-2027-100g')]);
+check('switching base storage is detected', Upgrade::baseStorageChanged([$opt('option-storage-local-2027-model2')], [$opt('option-storage-remote-2027')]), true);
+check('same base storage is fine', Upgrade::baseStorageChanged([$opt('option-storage-remote-2027')], [$opt('option-storage-remote-2027')]), false);
+check('older services have none recorded', Upgrade::baseStorageChanged([], [$opt('option-storage-remote-2027')]), false);
+
 done();

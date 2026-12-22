@@ -61,6 +61,39 @@ class Upgrade
     }
 
     /**
+     * The base disk (option-storage-*) is part of the VPS, not an extra that can
+     * be added to or removed from a running one, so it never counts as a change.
+     *
+     * @param list<array{planCode:string,quantity:int}> $options
+     * @return list<array{planCode:string,quantity:int}>
+     */
+    public static function withoutBaseStorage(array $options): array
+    {
+        return array_values(array_filter(
+            $options,
+            static fn (array $o): bool => !str_starts_with((string) ($o['planCode'] ?? ''), 'option-storage-')
+        ));
+    }
+
+    /**
+     * Whether a different base disk is wanted than the one recorded (services
+     * sold before the Storage option existed have none recorded).
+     *
+     * @param list<array{planCode:string,quantity:int}> $current
+     * @param list<array{planCode:string,quantity:int}> $desired
+     */
+    public static function baseStorageChanged(array $current, array $desired): bool
+    {
+        $base = static fn (array $options): array => array_values(array_filter(
+            array_column($options, 'planCode'),
+            static fn ($code): bool => str_starts_with((string) $code, 'option-storage-')
+        ));
+        $from = $base($current);
+        $to = $base($desired);
+        return $from !== [] && $to !== [] && $from !== $to;
+    }
+
+    /**
      * Is $target an upgrade OVH offers for this VPS? Pure membership test over a
      * /vps/{sn}/availableUpgrade response, tolerant of either a list of planCode
      * strings or a list of objects carrying a planCode. Empty list or empty
@@ -112,8 +145,16 @@ class Upgrade
         $desiredOptions = ConfigOptions::parse($params)['options'];
         $currentOptions = self::decodeOptions($server['options_json'] ?? null);
 
-        $change = self::detectChange($currentPlan, $targetPlan, $currentOptions, $desiredOptions);
+        $change = self::detectChange(
+            $currentPlan,
+            $targetPlan,
+            self::withoutBaseStorage($currentOptions),
+            self::withoutBaseStorage($desiredOptions)
+        );
 
+        if ($change['planUpgrade'] === null && self::baseStorageChanged($currentOptions, $desiredOptions)) {
+            return ['success' => false, 'message' => 'The base storage of an existing VPS cannot be changed; nothing was ordered.'];
+        }
         if ($change['noop']) {
             return ['success' => true, 'message' => 'Nothing to upgrade.'];
         }
@@ -357,9 +398,9 @@ class Upgrade
             // asynchronously, and the cron refresh updates model_json afterwards.
             Database::upsertServer($serviceId, ['plan_code' => $targetPlan, 'state' => 'upgrading']);
             try {
-                Lifecycle::ensureAutoRenew($client, $serviceName);
+                Renewal::settle($client, $serviceName, $serviceId);
             } catch (\Throwable $e) {
-                Helper::log('upgrade:ensureAutoRenew', ['service' => $serviceName], $e->getMessage(), false, $serviceId);
+                Helper::log('upgrade:renewal', ['service' => $serviceName], $e->getMessage(), false, $serviceId);
             }
 
             return ['success' => true, 'message' => 'Model upgrade to ' . $targetPlan . ' ordered (orderId ' . $orderId . '); the VPS reboots during the resize.'];

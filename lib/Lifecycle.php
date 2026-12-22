@@ -55,6 +55,7 @@ class Lifecycle
     public static function suspend(array $params): string
     {
         $result = self::power($params, 'stop', 'suspend');
+        Renewal::wantUnsuspend((int) ($params['serviceid'] ?? 0), false);
         self::applyRenew($params, 'suspend');
         return $result;
     }
@@ -67,6 +68,16 @@ class Lifecycle
      */
     public static function unsuspend(array $params): string
     {
+        if (Renewal::enabled($params)) {
+            // The customer has just paid: renew first, an expired VPS cannot start.
+            $serviceId = (int) ($params['serviceid'] ?? 0);
+            Renewal::sync($serviceId);
+            Renewal::runSoon();
+            $result = self::power($params, 'start', 'unsuspend');
+            // Not started yet (OVH still processing the renewal): the cron retries.
+            Renewal::wantUnsuspend($serviceId, $result !== 'success');
+            return $result;
+        }
         $result = self::power($params, 'start', 'unsuspend');
         self::applyRenew($params, 'unsuspend');
         return $result;
@@ -223,7 +234,8 @@ class Lifecycle
     }
 
     /**
-     * Guarantee the service auto-renews and is NOT scheduled for deletion, so a
+     * Use {@see Renewal::settle()} unless auto-renew is wanted whatever the
+     * product says. Guarantee the service auto-renews and is NOT scheduled for deletion, so a
      * committed multi-year sale (ordered as a 1-year upfront on OVH) survives
      * past the first engagement via REACTIVATE_ENGAGEMENT. Called when a
      * serviceName becomes known (order success or cron resolution).
@@ -347,7 +359,7 @@ class Lifecycle
         }
         try {
             \WHMCS\Database\Capsule::table(Database::ORDERS)
-                ->where('service_id', $serviceId)
+                ->where('service_id', $serviceId)->where('kind', 'create')
                 ->update(['terminate_token_pending' => $pending ? 1 : 0, 'updated_at' => date('Y-m-d H:i:s')]);
         } catch (\Throwable $e) {
             // best-effort

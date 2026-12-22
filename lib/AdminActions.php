@@ -38,7 +38,13 @@ class AdminActions
                     return self::generateOptions($params, $input, $endpoint, $subsidiary, $planCode);
 
                 case 'admin_retry_provision':
+                    if (($input['confirm'] ?? '') === 'reorder') {
+                        Provisioning::discardUnconfirmed($serviceId);
+                    }
                     $res = Provisioning::order($params);
+                    if ($res['status'] === 'unconfirmed') {
+                        return self::confirm($res['message'], ['Continue ONLY if the OVH Manager shows no order for this service: this buys a new VPS.'], 'reorder');
+                    }
                     return $res['success'] ? self::ok($res['message'], $res) : self::err($res['message']);
 
                 case 'admin_set_servicename':
@@ -47,8 +53,11 @@ class AdminActions
                         return self::err('serviceName is required.');
                     }
                     Database::upsertServer($serviceId, ['service_name' => $name, 'state' => 'delivered']);
-                    Capsule::table(Database::ORDERS)->where('service_id', $serviceId)->update(['status' => 'delivered']);
-                    return self::ok('serviceName set to ' . $name . '.');
+                    Capsule::table(Database::ORDERS)->where('service_id', $serviceId)->where('kind', 'create')->update(['status' => 'delivered']);
+                    $access = Database::getServer($serviceId)['access_state'] ?? null;
+                    return self::ok('serviceName set to ' . $name . '.' . ($access === null
+                        ? ' The VPS is left untouched and no access email is sent; if it is new, use Reinstall on the client area page to deliver the access.'
+                        : ''));
 
                 case 'admin_confirm_termination':
                     $token = trim((string) ($input['token'] ?? ''));
@@ -97,16 +106,37 @@ class AdminActions
                     if ($serviceName === null) {
                         return self::err('No serviceName for this service.');
                     }
-                    Lifecycle::ensureAutoRenew(OvhClient::fromParams($params), $serviceName);
+                    Renewal::settle(OvhClient::fromParams($params), $serviceName, $serviceId);
+                    Renewal::runSoon();
                     Database::upsertServer($serviceId, ['delete_at_expiration' => 0]);
                     // Take the WHMCS-side cancellation back out, otherwise WHMCS
                     // still cancels the service at its due date.
                     $plan = Cancellation::planResume(self::hasCancellationRequest($serviceId));
                     if ($plan['removeRequest']) {
-                        Capsule::table('tblcancelrequests')->where('pkgid', $serviceId)->delete();
+                        Database::cancelRequests($serviceId)->delete();
                         Helper::log('admin:resume_renew', ['service_id' => $serviceId], 'cancellation request removed', true, $serviceId);
                     }
-                    return self::ok($plan['message']);
+                    $note = Renewal::enabled($params) ? ' This product renews only when paid: OVH auto-renew stays off when the module can renew it itself.' : '';
+                    return self::ok($plan['message'] . $note);
+
+                case 'admin_check_renewal':
+                case 'admin_renew_now':
+                    $serviceName = Lifecycle::serviceName($params);
+                    if ($serviceName === null) {
+                        return self::err('No serviceName for this service.');
+                    }
+                    $check = Renewal::check($params, $serviceName);
+                    if ($action === 'admin_check_renewal') {
+                        return self::ok(implode(' | ', $check['lines']));
+                    }
+                    if ($check['confirm'] === '') {
+                        return self::err(implode(' | ', $check['lines']));
+                    }
+                    if (($input['confirm'] ?? '') !== $check['confirm']) {
+                        return self::confirm('This BUYS one renewal at OVH now and charges your OVH account:', $check['lines'], $check['confirm']);
+                    }
+                    $res = Renewal::force($params, $serviceName);
+                    return $res['ok'] ? self::ok($res['message']) : self::err($res['message']);
 
                 case 'admin_resync_info':
                     $serviceName = Lifecycle::serviceName($params);
@@ -179,7 +209,7 @@ class AdminActions
         $pid = (int) ($params['pid'] ?? 0);
         $preview = ConfigOptions::preview($pid, $endpoint, $subsidiary, $planCode);
         if ($preview['lines'] !== [] && (string) ($input['confirm'] ?? '') !== $preview['confirm']) {
-            return ['status' => 'Confirm', 'message' => 'Nothing was changed yet: review the changes first.', 'data' => $preview];
+            return self::confirm('Review the changes to the configurable options; nothing was changed yet:', $preview['lines'], $preview['confirm']);
         }
         return self::ok('Configurable options generated.', ConfigOptions::generate($pid, $endpoint, $subsidiary, $planCode));
     }
@@ -191,7 +221,7 @@ class AdminActions
      */
     private static function hasCancellationRequest(int $serviceId): bool
     {
-        return Capsule::table('tblcancelrequests')->where('pkgid', $serviceId)->exists();
+        return Database::cancelRequests($serviceId)->exists();
     }
 
     /**
@@ -201,6 +231,17 @@ class AdminActions
     private static function ok(string $message, $data = null): array
     {
         return ['status' => 'OK', 'message' => $message, 'data' => $data];
+    }
+
+    /**
+     * Ask the admin to confirm; the panel repeats the action with $code.
+     *
+     * @param list<string> $lines
+     * @return array{status:string, message:string, data:mixed}
+     */
+    private static function confirm(string $message, array $lines, string $code): array
+    {
+        return ['status' => 'Confirm', 'message' => $message, 'data' => ['lines' => $lines, 'confirm' => $code]];
     }
 
     /**

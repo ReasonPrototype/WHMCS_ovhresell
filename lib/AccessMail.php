@@ -115,17 +115,34 @@ class AccessMail
      */
     public static function sendAdminManualAccess(int $serviceId, string $domain, string $os, string $ip): void
     {
-        if ($serviceId <= 0 || !function_exists('localAPI')) {
+        if ($serviceId <= 0) {
             return;
         }
         $msg = self::adminManualAccessMessage($serviceId, $domain, $os, $ip);
+        self::sendAdmin($msg['subject'], $msg['body']);
+    }
+
+    /**
+     * Email the WHMCS admins with a custom message (no template setup needed),
+     * logging the real outcome like every other module email.
+     */
+    public static function sendAdmin(string $subject, string $body): void
+    {
+        if (!function_exists('localAPI')) {
+            return;
+        }
         $result = localAPI('SendAdminEmail', [
-            'customsubject' => $msg['subject'],
-            'custommessage' => $msg['body'],
+            'customsubject' => $subject,
+            'custommessage' => $body,
             'type' => 'system',
         ]);
-        $ok = (($result['result'] ?? '') === 'success');
-        Helper::log('accessmail', ['service_id' => $serviceId, 'admin' => 'manual-access'], $result, $ok, $serviceId);
+        Helper::log('adminmail', ['subject' => $subject], $result, ($result['result'] ?? '') === 'success');
+    }
+
+    /** The VPS expires at OVH on $expires (Y-m-d) and the next period is unpaid. */
+    public static function sendRenewalDue(int $serviceId, string $expires): void
+    {
+        self::send($serviceId, Database::EMAIL_TEMPLATE_RENEWAL, ['expiry_date' => date('d/m/Y', (int) strtotime($expires))]);
     }
 
     /** Confirmation after a customer-chosen password change (no password echoed). */

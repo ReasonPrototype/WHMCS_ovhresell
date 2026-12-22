@@ -165,7 +165,7 @@ class Watchdog
 
         $margins = self::marginRows($group['products'], $live);
         $msg = self::adminMessage($subsidiary, $changesByPlan, $margins, $currency);
-        self::sendAdminAlert($msg['subject'], $msg['body']);
+        AccessMail::sendAdmin($msg['subject'], $msg['body']);
         Database::setMeta($fpKey, $fingerprint);
         Helper::log('watchdog:alert', ['endpoint' => $endpoint, 'subsidiary' => $subsidiary], array_keys($changesByPlan), true);
 
@@ -509,23 +509,5 @@ class Watchdog
         return is_array($decoded) && isset($decoded['pricings']) && is_array($decoded['pricings'])
             ? $decoded['pricings']
             : [];
-    }
-
-    /**
-     * Notify the WHMCS admins via the SendAdminEmail API (no template setup
-     * needed), logging the real outcome like every other module email.
-     */
-    private static function sendAdminAlert(string $subject, string $body): void
-    {
-        if (!function_exists('localAPI')) {
-            return;
-        }
-        $result = localAPI('SendAdminEmail', [
-            'customsubject' => $subject,
-            'custommessage' => $body,
-            'type' => 'system',
-        ]);
-        $ok = (($result['result'] ?? '') === 'success');
-        Helper::log('watchdog:email', ['subject' => $subject], $result, $ok);
     }
 }

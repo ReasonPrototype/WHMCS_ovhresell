@@ -38,6 +38,9 @@ class Database
     /** Custom WHMCS email template sent when a model upgrade has completed. */
     public const EMAIL_TEMPLATE_UPGRADE = 'OVH VPS Upgrade Complete';
 
+    /** Sent when a VPS is about to expire at OVH and the next period is not paid. */
+    public const EMAIL_TEMPLATE_RENEWAL = 'OVH VPS Renewal Due';
+
     /** Bumped whenever the module-managed template bodies change, to force the
      *  new version onto existing installs once (see ensureEmailTemplate). */
     public const EMAIL_TPL_REV = '5';
@@ -423,6 +426,23 @@ class Database
                     . '<div>{$product_specs}</div>'
                     . '{$signature}',
             ],
+            [
+                'name' => self::EMAIL_TEMPLATE_RENEWAL,
+                'subjectEn' => 'Your VPS expires on {$expiry_date}',
+                'bodyEn' => '<p>Hello {$client_name},</p>'
+                    . '<p>Your VPS <strong>{$service_domain}</strong> is paid until {$expiry_date} and its renewal has not been paid yet.</p>'
+                    . '<p>Please pay the open invoice before that date. After it the VPS is switched off and, a few days later, '
+                    . '<strong>all of its data is permanently deleted</strong>.</p>'
+                    . '<p>If you have already paid, or the payment is automatic, you can ignore this message.</p>'
+                    . '{$signature}',
+                'subjectPt' => 'O seu VPS termina a {$expiry_date}',
+                'bodyPt' => '<p>Olá {$client_name},</p>'
+                    . '<p>O seu VPS <strong>{$service_domain}</strong> está pago até {$expiry_date} e a renovação ainda não foi paga.</p>'
+                    . '<p>Pague, por favor, a fatura em aberto antes dessa data. Depois dela o VPS é desligado e, poucos dias depois, '
+                    . '<strong>todos os dados são apagados definitivamente</strong>.</p>'
+                    . '<p>Se já pagou, ou se o pagamento é automático, ignore esta mensagem.</p>'
+                    . '{$signature}',
+            ],
         ];
     }
 
@@ -496,6 +516,41 @@ class Database
             return;
         }
         Capsule::table(self::META)->insert(['mkey' => $key, 'mvalue' => $value]);
+    }
+
+    /**
+     * Take a named lock (at most 64 chars), so two processes never place the same
+     * order. The primary key makes it atomic; a lock older than $ttl belongs to a
+     * process that died and is taken over.
+     */
+    public static function acquireLock(string $key, int $ttl): bool
+    {
+        $now = time();
+        try {
+            Capsule::table(self::META)->insert(['mkey' => $key, 'mvalue' => (string) $now]);
+            return true;
+        } catch (\Throwable $e) {
+            return Capsule::table(self::META)->where('mkey', $key)
+                ->where('mvalue', '<', (string) ($now - $ttl))
+                ->update(['mvalue' => (string) $now]) === 1;
+        }
+    }
+
+    public static function releaseLock(string $key): void
+    {
+        Capsule::table(self::META)->where('mkey', $key)->delete();
+    }
+
+    /**
+     * Query over a service's cancellation requests. The service column of
+     * tblcancelrequests is not documented, so use the one this WHMCS has.
+     *
+     * @return \Illuminate\Database\Query\Builder
+     */
+    public static function cancelRequests(int $serviceId)
+    {
+        $column = Capsule::schema()->hasColumn('tblcancelrequests', 'relid') ? 'relid' : 'pkgid';
+        return Capsule::table('tblcancelrequests')->where($column, $serviceId);
     }
 
     /**

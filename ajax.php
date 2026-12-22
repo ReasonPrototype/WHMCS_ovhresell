@@ -88,6 +88,10 @@ if (!$hosting) {
 if (!$isAdmin && ($clientUid <= 0 || (int) $hosting->userid !== $clientUid)) {
     ovhvps_ajax_deny('You do not have access to this service.');
 }
+// A suspended customer must not be able to switch the VPS back on.
+if (!$isAdmin && !Helper::isServiceActive($serviceId)) {
+    ovhvps_ajax_deny('This service is not active.');
+}
 
 $params = Helper::paramsForService($serviceId);
 if ($params === null) {

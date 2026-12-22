@@ -6,7 +6,7 @@ require __DIR__ . '/../lib/Catalog.php';
 use OvhVps\Catalog;
 
 // --- classifyFamily(): family name -> internal kind ---
-check('classifyFamily storage -> disk', Catalog::classifyFamily('storage'), 'disk');
+check('classifyFamily storage (base disk) is its own family', Catalog::classifyFamily('storage'), 'storage');
 check('classifyFamily additionalDisk -> disk', Catalog::classifyFamily('additionalDisk'), 'disk');
 check('classifyFamily automatedBackup -> backup', Catalog::classifyFamily('automatedBackup'), 'backup');
 check('classifyFamily snapshot -> snapshot', Catalog::classifyFamily('snapshot'), 'snapshot');
@@ -50,8 +50,8 @@ $flat = array_map(static fn (array $o): array => [
 ], Catalog::parse($catalog)['options']);
 
 check('parse carries mandatory and is_default per addon', $flat, [
-    ['family' => 'disk', 'option_plan_code' => 'storage-100', 'mandatory' => 1, 'is_default' => 0],
-    ['family' => 'disk', 'option_plan_code' => 'storage-200', 'mandatory' => 1, 'is_default' => 1],
+    ['family' => 'storage', 'option_plan_code' => 'storage-100', 'mandatory' => 1, 'is_default' => 0],
+    ['family' => 'storage', 'option_plan_code' => 'storage-200', 'mandatory' => 1, 'is_default' => 1],
     ['family' => 'backup', 'option_plan_code' => 'backup-std', 'mandatory' => 0, 'is_default' => 0],
 ]);
 

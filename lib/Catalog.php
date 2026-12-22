@@ -272,6 +272,11 @@ class Catalog
         if (str_contains($n, 'backup') || str_contains($n, 'automated')) {
             return 'backup';
         }
+        // The mandatory base disk (2027 range) is a separate choice from the
+        // additional disks: in one list, picking an extra dropped the base one.
+        if ($n === 'storage') {
+            return 'storage';
+        }
         if (str_contains($n, 'disk') || str_contains($n, 'storage') || str_contains($n, 'volume')) {
             return 'disk';
         }

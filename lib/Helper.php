@@ -80,6 +80,11 @@ class Helper
                 'Type' => 'yesno',
                 'Description' => 'Also fire OVH immediate hard-termination on Terminate (OVH emails a token the admin confirms). Leave off to just pause renewal and let the VPS lapse.',
             ],
+            'renew_on_payment' => [
+                'FriendlyName' => 'Renew Only When Paid',
+                'Type' => 'yesno',
+                'Description' => 'Keep OVH auto-renew off and buy each OVH renewal only after the customer pays it in WHMCS. Needs extra API key rights (README, "OVH API credentials"). An unpaid VPS is suspended by OVH when it expires and deleted a few days later. Applies to every service of this product, existing ones included.',
+            ],
         ];
     }
 
@@ -338,6 +343,12 @@ class Helper
             return (string) $model->billingcycle;
         }
         return '';
+    }
+
+    /** Whether the customer may operate this service (not suspended, cancelled...). */
+    public static function isServiceActive(int $serviceId): bool
+    {
+        return Capsule::table('tblhosting')->where('id', $serviceId)->value('domainstatus') === 'Active';
     }
 
     /**

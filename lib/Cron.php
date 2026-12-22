@@ -33,7 +33,8 @@ class Cron
             // (after the resize settles + the email goes out), not here. Skip them
             // so this create-resolution loop does not mark them delivered early and
             // swallow them before the upgrade email can fire.
-            if (($order->kind ?? '') === 'upgrade-plan') {
+            // Renewal orders belong to Renewal, which closes them itself.
+            if (in_array($order->kind ?? '', ['upgrade-plan', 'renew'], true)) {
                 continue;
             }
             $serviceId = (int) $order->service_id;
@@ -72,11 +73,11 @@ class Cron
                     'updated_at' => date('Y-m-d H:i:s'),
                 ]);
                 // This is the async multi-year path: now that the serviceName is
-                // known, guarantee auto-renew. Non-fatal if it fails (logged).
+                // known, set the renewal mode. Non-fatal if it fails (logged).
                 try {
-                    Lifecycle::ensureAutoRenew($client, $name);
+                    Renewal::settle($client, $name, $serviceId);
                 } catch (\Throwable $e) {
-                    Helper::log('ensureAutoRenew', ['service' => $name], $e->getMessage(), false, $serviceId);
+                    Helper::log('renewal:settle', ['service' => $name], $e->getMessage(), false, $serviceId);
                 }
                 // Pre-warm the reinstall-image cache while we hold the client,
                 // so the customer's first Reinstall tab open is instant. Non
@@ -151,6 +152,14 @@ class Cron
             } catch (\Throwable $e) {
                 Helper::log('cron:upgrade', ['service_id' => $serviceId], $e->getMessage(), false, $serviceId);
             }
+        }
+
+        // Renew at OVH what customers have paid for (products with "Renew Only
+        // When Paid"); throttled to hourly.
+        try {
+            Renewal::runIfDue();
+        } catch (\Throwable $e) {
+            Helper::log('cron:renewal', null, $e->getMessage(), false);
         }
 
         // Refresh OVH stock -> WHMCS product availability (throttled to hourly).

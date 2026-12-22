@@ -19,6 +19,9 @@ use WHMCS\Database\Capsule;
  */
 class Provisioning
 {
+    /** Seconds before a cart still open after an unanswered checkout is believed. */
+    private const CHECKOUT_GRACE = 600;
+
     /**
      * @param array<string, mixed> $params Server module $params.
      * @return array{success:bool, serviceName:?string, status:string, message:string}
@@ -26,6 +29,34 @@ class Provisioning
     public static function order(array $params): array
     {
         Helper::init();
+        $serviceId = (int) ($params['serviceid'] ?? 0);
+        $lock = 'order_lock:' . $serviceId;
+        if (!Database::acquireLock($lock, 900)) {
+            return self::fail($serviceId, 'Another order for this service is already running.');
+        }
+        try {
+            return self::placeOrder($params);
+        } finally {
+            Database::releaseLock($lock);
+        }
+    }
+
+    /**
+     * After the admin checked at OVH that an unconfirmed checkout left no order,
+     * allow the service to be ordered again.
+     */
+    public static function discardUnconfirmed(int $serviceId): void
+    {
+        Capsule::table(Database::ORDERS)->where('service_id', $serviceId)->where('kind', 'create')
+            ->where('status', 'checkout')->update(['status' => 'failed', 'updated_at' => date('Y-m-d H:i:s')]);
+    }
+
+    /**
+     * @param array<string, mixed> $params Server module $params.
+     * @return array{success:bool, serviceName:?string, status:string, message:string}
+     */
+    private static function placeOrder(array $params): array
+    {
 
         $serviceId = (int) ($params['serviceid'] ?? 0);
         $cfg = Helper::cfg($params);
@@ -40,8 +71,23 @@ class Provisioning
         }
 
         // Idempotency: never re-order a service that already has an OVH order.
+        $delivered = (string) (Database::getServer($serviceId)['service_name'] ?? '');
+        if ($delivered !== '') {
+            return [
+                'success' => true,
+                'serviceName' => $delivered,
+                'status' => 'delivered',
+                'message' => 'This service already has the VPS ' . $delivered . '; not re-ordering.',
+            ];
+        }
         $existing = self::getOrder($serviceId);
-        if ($existing && !empty($existing['order_id'])) {
+        if ($existing && ($existing['status'] ?? '') === 'checkout' && empty($existing['order_id'])) {
+            // The last checkout got no answer: find out before paying again.
+            $settled = self::settleCheckout(OvhClient::fromParams($params), $serviceId, (string) $existing['cart_id']);
+            if ($settled !== null) {
+                return $settled;
+            }
+        } elseif ($existing && (!empty($existing['order_id']) || ($existing['status'] ?? '') === 'checking')) {
             $server = Database::getServer($serviceId);
             return [
                 'success' => true,
@@ -170,22 +216,39 @@ class Provisioning
                 'response_json' => json_encode($dryRun),
             ]);
 
+            // Everything needed to finish the delivery is stored BEFORE paying, so
+            // a checkout whose answer never arrives can still be resolved.
+            Database::upsertServer($serviceId, [
+                'endpoint' => $endpoint,
+                'subsidiary' => $subsidiary,
+                'plan_code' => $planCode,
+                'datacenter' => $chosenDc,
+                'os' => $chosenOs,
+                'options_json' => json_encode($options),
+                'state' => 'provisioning',
+                // Set only once the order exists (markNew): a VPS assigned by hand
+                // after a failed order must never be reinstalled.
+                'access_state' => null,
+            ]);
+            self::record($serviceId, [
+                'status' => 'checkout',
+                'order_id' => null,
+                // Lets the cron find the new VPS by diff when the order-details
+                // lookup is not available.
+                'vps_before_json' => json_encode($before),
+            ]);
+
             // 8) real checkout (auto-pay with the OVH account's preferred method)
             $checkout = (array) $client->post('/order/cart/' . $cartId . '/checkout', [
                 'autoPayWithPreferredPaymentMethod' => true,
                 'waiveRetractationPeriod' => true,
             ]);
             $orderId = (string) ($checkout['orderId'] ?? '');
-            self::record($serviceId, [
-                'order_id' => $orderId !== '' ? $orderId : null,
-                'status' => $orderId !== '' ? 'checking' : 'failed',
-                // Persisted so the cron can diff deterministically if the
-                // order-details lookup is not yet available.
-                'vps_before_json' => json_encode($before),
-            ]);
             if ($orderId === '') {
-                return self::fail($serviceId, 'Checkout did not return an orderId.');
+                throw new \RuntimeException('Checkout did not return an orderId.');
             }
+            self::record($serviceId, ['order_id' => $orderId, 'status' => 'checking']);
+            self::markNew($serviceId);
 
             // 9) resolve serviceName (bounded poll; cron finishes if not ready)
             $serviceName = self::resolveServiceName($client, $orderId, $before);
@@ -193,17 +256,7 @@ class Provisioning
             Database::upsertServer($serviceId, [
                 'service_name' => $serviceName,
                 'order_id' => $orderId,
-                'endpoint' => $endpoint,
-                'subsidiary' => $subsidiary,
-                'plan_code' => $planCode,
-                'datacenter' => self::pickValue($config, 'vps_datacenter'),
-                'os' => self::pickValue($config, 'vps_os'),
-                'options_json' => json_encode($options),
                 'state' => $serviceName ? 'delivered' : 'provisioning',
-                // Marks this as a NEW service eligible for the access bootstrap.
-                // Existing pre-Phase-B services keep a NULL access_state and are
-                // deliberately never auto-bootstrapped (that would wipe a live VPS).
-                'access_state' => 'none',
             ]);
 
             if ($serviceName === null) {
@@ -216,12 +269,12 @@ class Provisioning
                 ];
             }
 
-            // serviceName is known here: guarantee auto-renew so committed
-            // multi-year terms survive. Non-fatal if it fails (logged).
+            // serviceName is known here: set the renewal mode (paid-only, or
+            // auto-renew so committed multi-year terms survive). Non-fatal if it fails (logged).
             try {
-                Lifecycle::ensureAutoRenew($client, $serviceName);
+                Renewal::settle($client, $serviceName, $serviceId);
             } catch (\Throwable $e) {
-                Helper::log('ensureAutoRenew', ['service' => $serviceName], $e->getMessage(), false, $serviceId);
+                Helper::log('renewal:settle', ['service' => $serviceName], $e->getMessage(), false, $serviceId);
             }
 
             self::record($serviceId, ['status' => 'delivered']);
@@ -232,10 +285,80 @@ class Provisioning
                 'message' => 'VPS ' . $serviceName . ' provisioned.',
             ];
         } catch (\Throwable $e) {
+            $status = (string) (self::getOrder($serviceId)['status'] ?? '');
+            if ($status === 'checking') {
+                // Paid; only the follow-up failed. The cron finishes it.
+                Helper::log('provision:followup', ['service_id' => $serviceId], $e->getMessage(), false, $serviceId);
+                return self::placed($e->getMessage());
+            }
+            if ($status === 'checkout' && !OvhApiException::isRefusal($e)) {
+                $settled = self::settleCheckout($client, $serviceId, $cartId);
+                if ($settled !== null) {
+                    return $settled;
+                }
+            }
             $hint = self::hint($e);
             self::record($serviceId, ['status' => 'failed', 'response_json' => json_encode(['error' => $e->getMessage()])]);
             return self::fail($serviceId, $e->getMessage() . $hint);
         }
+    }
+
+    /**
+     * Resolve a checkout that got no answer from OVH. A cart becomes read-only
+     * once it has been validated, which tells whether the order exists.
+     *
+     * @return array{success:bool, serviceName:?string, status:string, message:string}|null
+     *         null when nothing was bought and ordering again is safe
+     */
+    private static function settleCheckout(OvhClient $client, int $serviceId, string $cartId): ?array
+    {
+        try {
+            $cart = (array) $client->get('/order/cart/' . $cartId);
+        } catch (\Throwable $e) {
+            $cart = [];
+        }
+        $sent = strtotime((string) (self::getOrder($serviceId)['updated_at'] ?? ''));
+        // Right after a timeout OVH may still be working on it: an open cart only
+        // counts later, and is deleted so it can never be validated afterwards.
+        if (($cart['readOnly'] ?? null) === false && time() - (int) $sent > self::CHECKOUT_GRACE) {
+            try {
+                $client->delete('/order/cart/' . $cartId);
+                self::record($serviceId, ['status' => 'failed']);
+                return null;
+            } catch (\Throwable $e) {
+                Helper::log('provision:cart', ['cart' => $cartId], $e->getMessage(), false, $serviceId);
+            }
+        }
+        if (($cart['readOnly'] ?? null) === true) {
+            self::record($serviceId, ['status' => 'checking']);
+            self::markNew($serviceId);
+            return self::placed('OVH accepted the order without confirming it.');
+        }
+        $result = self::fail($serviceId, 'OVH did not confirm the last checkout, so a VPS may already have been bought for this service. '
+            . 'Check the orders in the OVH Manager. If there is a VPS, set its serviceName on the service page; if there is none, use Retry Provisioning there (after 10 minutes the module can usually tell by itself).');
+        $result['status'] = 'unconfirmed';
+        return $result;
+    }
+
+    /**
+     * Mark a NEW service as eligible for the access bootstrap, which reinstalls
+     * the VPS once. Services with a NULL access_state are never bootstrapped
+     * (that would wipe a live VPS).
+     */
+    private static function markNew(int $serviceId): void
+    {
+        Database::upsertServer($serviceId, ['access_state' => 'none']);
+    }
+
+    /** @return array{success:bool, serviceName:?string, status:string, message:string} */
+    private static function placed(string $detail): array
+    {
+        return [
+            'success' => true,
+            'serviceName' => null,
+            'status' => 'provisioning',
+            'message' => 'Order placed; the cron finishes the delivery. (' . $detail . ')',
+        ];
     }
 
     /**
@@ -419,25 +542,27 @@ class Provisioning
     }
 
     /**
+     * The order that created the VPS (upgrades and renewals have their own rows).
+     *
      * @return array<string,mixed>|null
      */
     public static function getOrder(int $serviceId): ?array
     {
-        $row = Capsule::table(Database::ORDERS)->where('service_id', $serviceId)->orderBy('id', 'desc')->first();
+        $row = Capsule::table(Database::ORDERS)->where('service_id', $serviceId)->where('kind', 'create')->orderBy('id', 'desc')->first();
         return $row ? (array) $row : null;
     }
 
     /**
-     * Upsert the single order row for a service.
+     * Upsert the single creation order of a service.
      *
      * @param array<string,mixed> $data
      */
     private static function record(int $serviceId, array $data): void
     {
         $data['updated_at'] = date('Y-m-d H:i:s');
-        $exists = Capsule::table(Database::ORDERS)->where('service_id', $serviceId)->exists();
+        $exists = Capsule::table(Database::ORDERS)->where('service_id', $serviceId)->where('kind', 'create')->exists();
         if ($exists) {
-            Capsule::table(Database::ORDERS)->where('service_id', $serviceId)->update($data);
+            Capsule::table(Database::ORDERS)->where('service_id', $serviceId)->where('kind', 'create')->update($data);
             return;
         }
         $data['service_id'] = $serviceId;

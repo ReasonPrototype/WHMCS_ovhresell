@@ -20,6 +20,7 @@ use OvhVps\Helper;
 use OvhVps\Lifecycle;
 use OvhVps\OvhClient;
 use OvhVps\Provisioning;
+use OvhVps\Renewal;
 use OvhVps\Upgrade;
 
 if (!defined('WHMCS')) {
@@ -115,6 +116,28 @@ function ovhvps_ChangePackage(array $params): string
         return $result['success'] ? 'success' : $result['message'];
     } catch (\Throwable $e) {
         Helper::log('ChangePackage', ['serviceid' => $params['serviceid'] ?? null], $e->getMessage(), false);
+        return 'Error: ' . $e->getMessage();
+    }
+}
+
+/**
+ * Called by WHMCS when a renewal invoice is paid: buy the matching OVH renewal
+ * for products with "Renew Only When Paid". The order in which WHMCS moves the
+ * due date and calls this is not documented, so the cron checks again.
+ *
+ * @param array<string, mixed> $params
+ */
+function ovhvps_Renew(array $params): string
+{
+    try {
+        if (!Renewal::enabled($params)) {
+            return 'success';
+        }
+        Helper::init();
+        Renewal::runSoon();
+        $result = Renewal::sync((int) ($params['serviceid'] ?? 0));
+        return $result['ok'] ? 'success' : 'Error: ' . $result['message'];
+    } catch (\Throwable $e) {
         return 'Error: ' . $e->getMessage();
     }
 }
@@ -263,6 +286,9 @@ function ovhvps_ClientAreaCustomButtonArray(): array
  */
 function ovhvps_reboot(array $params): string
 {
+    if (!Helper::isServiceActive((int) ($params['serviceid'] ?? 0))) {
+        return 'Error: this service is not active.';
+    }
     $result = Actions::dispatch('reboot', $params);
     return $result['status'] === 'Error' ? 'Error: ' . $result['message'] : 'success';
 }
@@ -296,7 +322,9 @@ function ovhvps_AdminServicesTabFields(array $params): array
         $orderStatus = $esc($order['status'] ?? '');
         $cost = $esc($order['expected_cost'] ?? '');
         $currency = $esc($order['currency'] ?? '');
-        $renewState = !empty($server['delete_at_expiration']) ? 'paused (cancelling)' : 'active';
+        $renewState = !empty($server['delete_at_expiration'])
+            ? 'paused (cancelling)'
+            : (Renewal::enabled($params) ? 'only when paid in WHMCS' : 'automatic at OVH');
         $webRoot = $esc(rtrim((string) ($params['systemurl'] ?? ''), '/'));
 
         $html = <<<HTML
@@ -306,7 +334,7 @@ function ovhvps_AdminServicesTabFields(array $params): array
     <tr><td><b>State</b></td><td>{$state}</td></tr>
     <tr><td><b>Order</b></td><td>{$orderId} ({$orderStatus})</td></tr>
     <tr><td><b>OVH cost (your price)</b></td><td>{$cost} {$currency}</td></tr>
-    <tr><td><b>Auto-renew</b></td><td>{$renewState}</td></tr>
+    <tr><td><b>Renewal</b></td><td>{$renewState}</td></tr>
   </table>
   <div id="ovhvps_admin_status" style="margin:8px 0;"></div>
   <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
@@ -319,6 +347,8 @@ function ovhvps_AdminServicesTabFields(array $params): array
     <button class="btn btn-default" data-admin="admin_clear_image_cache">Clear Image Cache</button>
     <button class="btn btn-default" data-admin="admin_stop_renew">Pause Renewal</button>
     <button class="btn btn-default" data-admin="admin_resume_renew">Resume Auto-Renew</button>
+    <button class="btn btn-default" data-admin="admin_check_renewal">Check Renewal</button>
+    <button class="btn btn-warning" data-admin="admin_renew_now">Renew Now</button>
   </div>
   <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
     <input type="text" id="ovhvps_admin_sn" class="form-control" style="width:240px" placeholder="set serviceName manually">

@@ -46,11 +46,11 @@
                 }
                 if (res.status === "Confirm") {
                     var lines = res.data.lines;
-                    var shown = lines.slice(0, 25).join("\n") + (lines.length > 25 ? "\n… and " + (lines.length - 25) + " more (the product page lists all)" : "");
-                    if (window.confirm("Apply these changes to the configurable options?\n\n" + shown)) {
+                    var shown = lines.slice(0, 25).join("\n") + (lines.length > 25 ? "\n… and " + (lines.length - 25) + " more" : "");
+                    if (window.confirm(res.message + "\n\n" + shown)) {
                         send($.extend({}, data, { confirm: res.data.confirm }));
                     } else {
-                        status("ok", "Cancelled; no option was changed.");
+                        status("ok", "Cancelled; nothing was changed.");
                     }
                     return;
                 }
